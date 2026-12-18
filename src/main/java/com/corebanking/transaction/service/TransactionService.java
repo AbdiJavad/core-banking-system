@@ -1,5 +1,6 @@
 package com.corebanking.transaction.service;
 
+import com.corebanking.auth.service.CurrentUserService;
 import com.corebanking.account.entity.Account;
 import com.corebanking.account.entity.AccountStatus;
 import com.corebanking.account.exception.AccountNotFoundException;
@@ -30,16 +31,19 @@ public class TransactionService {
     private final BankTransactionRepository bankTransactionRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
     private final LedgerService ledgerService;
+    private final CurrentUserService currentUserService;
 
     public TransactionService(
             AccountRepository accountRepository,
             BankTransactionRepository bankTransactionRepository,
             LedgerEntryRepository ledgerEntryRepository,
-            LedgerService ledgerService) {
+            LedgerService ledgerService,
+            CurrentUserService currentUserService) {
         this.accountRepository = accountRepository;
         this.bankTransactionRepository = bankTransactionRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
         this.ledgerService = ledgerService;
+        this.currentUserService = currentUserService;
     }
 
     @Transactional
@@ -68,6 +72,8 @@ public class TransactionService {
 
         if (existingTransaction.isPresent()) {
             BankTransaction existing = existingTransaction.get();
+
+            validateSourceAccountOwnership(existing.getSourceAccount());
 
             if (!matchesRequest(
                     existing,
@@ -113,6 +119,8 @@ public class TransactionService {
         if (transactionAfterLock.isPresent()) {
             BankTransaction existing = transactionAfterLock.get();
 
+            validateSourceAccountOwnership(existing.getSourceAccount());
+
             if (!matchesRequest(
                     existing,
                     sourceNumber,
@@ -126,6 +134,7 @@ public class TransactionService {
             return TransferResponse.from(existing);
         }
 
+        validateSourceAccountOwnership(sourceAccount);
         validateAccounts(sourceAccount, destinationAccount);
         validateCurrencyAndAmount(sourceAccount, destinationAccount, request.amount());
 
@@ -235,6 +244,19 @@ public class TransactionService {
                 && existing.getDestinationAccount().getAccountNumber().equals(destinationNumber)
                 && existing.getAmount().compareTo(amount) == 0
                 && Objects.equals(existing.getDescription(), description);
+    }
+
+    private void validateSourceAccountOwnership(Account sourceAccount) {
+        if (currentUserService.isCurrentUserAdmin()) {
+            return;
+        }
+
+        if (!sourceAccount.getCustomer().getId()
+                .equals(currentUserService.getCurrentCustomerId())) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "You are not allowed to transfer money from this account."
+            );
+        }
     }
 
     private void validateIdempotencyKey(String idempotencyKey) {
