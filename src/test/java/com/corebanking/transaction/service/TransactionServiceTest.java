@@ -8,6 +8,7 @@ import com.corebanking.customer.entity.Customer;
 import com.corebanking.ledger.entity.LedgerEntry;
 import com.corebanking.ledger.entity.LedgerEntryType;
 import com.corebanking.ledger.repository.LedgerEntryRepository;
+import com.corebanking.auth.service.CurrentUserService;
 import com.corebanking.ledger.service.LedgerService;
 import com.corebanking.transaction.dto.TransferRequest;
 import com.corebanking.transaction.dto.TransferResponse;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
@@ -50,10 +52,15 @@ class TransactionServiceTest {
     @Mock
     private LedgerService ledgerService;
 
+    @Mock
+    private CurrentUserService currentUserService;
+
     private TransactionService transactionService;
 
     private Account sourceAccount;
     private Account destinationAccount;
+    private Customer sourceCustomer;
+    private Customer destinationCustomer;
 
     @BeforeEach
     void setUp() {
@@ -61,14 +68,17 @@ class TransactionServiceTest {
                 accountRepository,
                 bankTransactionRepository,
                 ledgerEntryRepository,
-                ledgerService
+                ledgerService,
+                currentUserService
         );
 
-        Customer sourceCustomer =
-                new Customer("CUST-001", "Ali", "Ahmadi");
+        lenient().when(currentUserService.isCurrentUserAdmin()).thenReturn(true);
 
-        Customer destinationCustomer =
-                new Customer("CUST-002", "Sara", "Mohammadi");
+        sourceCustomer = new Customer("CUST-001", "Ali", "Ahmadi");
+        destinationCustomer = new Customer("CUST-002", "Sara", "Mohammadi");
+
+        ReflectionTestUtils.setField(sourceCustomer, "id", UUID.randomUUID());
+        ReflectionTestUtils.setField(destinationCustomer, "id", UUID.randomUUID());
 
         sourceAccount = new Account(
                 "ACC-001",
@@ -83,6 +93,7 @@ class TransactionServiceTest {
                 AccountType.CURRENT,
                 "EUR"
         );
+
     }
 
     @Test
@@ -304,6 +315,136 @@ class TransactionServiceTest {
 
         verify(bankTransactionRepository, never())
                 .saveAndFlush(any(BankTransaction.class));
+
+        verify(ledgerEntryRepository, never()).saveAll(anyList());
+    }
+
+
+    @Test
+    void shouldRejectTransferFromAnotherCustomersAccount() {
+        TransferRequest request = new TransferRequest(
+                "ACC-001",
+                "ACC-002",
+                new BigDecimal("100.00"),
+                "Unauthorized transfer test"
+        );
+
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(false);
+        when(currentUserService.getCurrentCustomerId())
+                .thenReturn(destinationCustomer.getId());
+
+        when(bankTransactionRepository.findByIdempotencyKey("KEY-006"))
+                .thenReturn(Optional.empty());
+
+        when(accountRepository.findByAccountNumberForUpdate("ACC-001"))
+                .thenReturn(Optional.of(sourceAccount));
+
+        when(accountRepository.findByAccountNumberForUpdate("ACC-002"))
+                .thenReturn(Optional.of(destinationAccount));
+
+        assertThrows(
+                org.springframework.security.access.AccessDeniedException.class,
+                () -> transactionService.transfer(request, "KEY-006")
+        );
+
+        verify(bankTransactionRepository, never())
+                .saveAndFlush(any(BankTransaction.class));
+
+        verify(bankTransactionRepository, never())
+                .save(any(BankTransaction.class));
+
+        verify(ledgerEntryRepository, never()).saveAll(anyList());
+
+        verify(ledgerService, never()).calculateBalance(any());
+    }
+
+
+    @Test
+    void shouldAllowCustomerToTransferFromOwnAccount() {
+        TransferRequest request = new TransferRequest(
+                "ACC-001",
+                "ACC-002",
+                new BigDecimal("100.00"),
+                "Customer own account transfer"
+        );
+
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(false);
+        when(currentUserService.getCurrentCustomerId())
+                .thenReturn(sourceCustomer.getId());
+
+        when(bankTransactionRepository.findByIdempotencyKey("KEY-007"))
+                .thenReturn(Optional.empty());
+
+        when(accountRepository.findByAccountNumberForUpdate("ACC-001"))
+                .thenReturn(Optional.of(sourceAccount));
+
+        when(accountRepository.findByAccountNumberForUpdate("ACC-002"))
+                .thenReturn(Optional.of(destinationAccount));
+
+        when(ledgerService.calculateBalance(isNull()))
+                .thenReturn(new BigDecimal("500.00"));
+
+        when(bankTransactionRepository.saveAndFlush(any(BankTransaction.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        when(bankTransactionRepository.save(any(BankTransaction.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransferResponse response = transactionService.transfer(
+                request,
+                "KEY-007"
+        );
+
+        assertNotNull(response);
+        assertEquals(TransactionStatus.COMPLETED, response.status());
+        assertEquals("ACC-001", response.sourceAccountNumber());
+        assertEquals("ACC-002", response.destinationAccountNumber());
+
+        verify(ledgerEntryRepository).saveAll(anyList());
+        verify(bankTransactionRepository).saveAndFlush(any(BankTransaction.class));
+        verify(bankTransactionRepository).save(any(BankTransaction.class));
+    }
+
+
+    @Test
+    void shouldNotExposeAnotherCustomersTransactionByIdempotencyKey() {
+        TransferRequest request = new TransferRequest(
+                "ACC-001",
+                "ACC-002",
+                new BigDecimal("100.00"),
+                "Duplicate request test"
+        );
+
+        BankTransaction existingTransaction = new BankTransaction(
+                "KEY-008",
+                sourceAccount,
+                destinationAccount,
+                new BigDecimal("100.00"),
+                "EUR",
+                "Another customer's transaction"
+        );
+        existingTransaction.setStatus(TransactionStatus.COMPLETED);
+
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(false);
+        when(currentUserService.getCurrentCustomerId())
+                .thenReturn(destinationCustomer.getId());
+
+        when(bankTransactionRepository.findByIdempotencyKey("KEY-008"))
+                .thenReturn(Optional.of(existingTransaction));
+
+        assertThrows(
+                org.springframework.security.access.AccessDeniedException.class,
+                () -> transactionService.transfer(request, "KEY-008")
+        );
+
+        verify(accountRepository, never())
+                .findByAccountNumberForUpdate(anyString());
+
+        verify(bankTransactionRepository, never())
+                .saveAndFlush(any(BankTransaction.class));
+
+        verify(bankTransactionRepository, never())
+                .save(any(BankTransaction.class));
 
         verify(ledgerEntryRepository, never()).saveAll(anyList());
     }
