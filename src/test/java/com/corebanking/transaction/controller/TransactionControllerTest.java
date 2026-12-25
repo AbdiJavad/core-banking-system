@@ -148,4 +148,32 @@ class TransactionControllerTest {
 
         verifyNoInteractions(transactionService);
     }
+
+    @Test
+    void shouldReturn403WhenCustomerIsNotAllowedToTransferFromAccount()
+            throws Exception {
+
+        when(transactionService.transfer(
+                any(TransferRequest.class),
+                eq("KEY-005")
+        )).thenThrow(new org.springframework.security.access.AccessDeniedException(
+                "Not allowed"
+        ));
+
+        mockMvc.perform(post("/api/v1/transactions/transfers")
+                        .header("Idempotency-Key", "KEY-005")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sourceAccountNumber": "ACC-001",
+                                  "destinationAccountNumber": "ACC-002",
+                                  "amount": 100.00
+                                }
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.message")
+                        .value("You are not allowed to access this resource."));
+    }
+
 }

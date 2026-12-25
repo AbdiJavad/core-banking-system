@@ -169,4 +169,34 @@ class AccountControllerTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422));
     }
+
+    @Test
+    void shouldReturn403WhenCustomerTriesToCreateAccountForAnotherCustomer()
+            throws Exception {
+
+        when(accountService.createAccount(
+                "ACC-001",
+                customerId,
+                AccountType.CURRENT,
+                "EUR"
+        )).thenThrow(new org.springframework.security.access.AccessDeniedException(
+                "Not allowed"
+        ));
+
+        mockMvc.perform(post("/api/v1/accounts")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "accountNumber": "ACC-001",
+                                  "customerId": "%s",
+                                  "accountType": "CURRENT",
+                                  "currencyCode": "EUR"
+                                }
+                                """.formatted(customerId)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.message")
+                        .value("You are not allowed to access this resource."));
+    }
+
 }

@@ -2,6 +2,7 @@ package com.corebanking.account.exception;
 
 import com.corebanking.customer.exception.CustomerNotFoundException;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -12,6 +13,15 @@ import java.util.Map;
 
 @RestControllerAdvice(basePackages = "com.corebanking.account.controller")
 public class AccountExceptionHandler {
+
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<Map<String, Object>> handleAccessDenied(
+            AccessDeniedException exception) {
+        return buildResponse(
+                HttpStatus.FORBIDDEN,
+                "You are not allowed to access this resource."
+        );
+    }
 
     @ExceptionHandler(AccountNotFoundException.class)
     public ResponseEntity<Map<String, Object>> handleAccountNotFound(

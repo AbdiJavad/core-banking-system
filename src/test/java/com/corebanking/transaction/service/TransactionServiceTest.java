@@ -72,7 +72,6 @@ class TransactionServiceTest {
                 currentUserService
         );
 
-        lenient().when(currentUserService.isCurrentUserAdmin()).thenReturn(true);
 
         sourceCustomer = new Customer("CUST-001", "Ali", "Ahmadi");
         destinationCustomer = new Customer("CUST-002", "Sara", "Mohammadi");
@@ -104,6 +103,10 @@ class TransactionServiceTest {
                 new BigDecimal("100.00"),
                 "Test transfer"
         );
+
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(false);
+        when(currentUserService.getCurrentCustomerId())
+                .thenReturn(sourceCustomer.getId());
 
         when(bankTransactionRepository.findByIdempotencyKey("KEY-001"))
                 .thenReturn(Optional.empty());
@@ -175,6 +178,7 @@ class TransactionServiceTest {
 
     @Test
     void shouldRejectTransferWhenBalanceIsInsufficient() {
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(true);
         TransferRequest request = new TransferRequest(
                 "ACC-001",
                 "ACC-002",
@@ -208,6 +212,7 @@ class TransactionServiceTest {
 
     @Test
     void shouldRejectTransferFromBlockedAccount() {
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(true);
         sourceAccount.setStatus(AccountStatus.BLOCKED);
 
         TransferRequest request = new TransferRequest(
@@ -242,6 +247,7 @@ class TransactionServiceTest {
 
     @Test
     void shouldReturnExistingTransactionForDuplicateIdempotencyKey() {
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(true);
         TransferRequest request = new TransferRequest(
                 "ACC-001",
                 "ACC-002",
@@ -285,6 +291,7 @@ class TransactionServiceTest {
 
     @Test
     void shouldRejectSameIdempotencyKeyWithDifferentTransferDetails() {
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(true);
         TransferRequest newRequest = new TransferRequest(
                 "ACC-001",
                 "ACC-002",
@@ -446,6 +453,45 @@ class TransactionServiceTest {
         verify(bankTransactionRepository, never())
                 .save(any(BankTransaction.class));
 
+        verify(ledgerEntryRepository, never()).saveAll(anyList());
+    }
+
+
+    @Test
+    void shouldRejectDuplicateIdempotencyRequestFromAnotherCustomer() {
+        BankTransaction existingTransaction = new BankTransaction(
+                "KEY-007",
+                sourceAccount,
+                destinationAccount,
+                new BigDecimal("100.00"),
+                "EUR",
+                "Existing transfer"
+        );
+
+        existingTransaction.setStatus(TransactionStatus.COMPLETED);
+
+        TransferRequest request = new TransferRequest(
+                "ACC-001",
+                "ACC-002",
+                new BigDecimal("100.00"),
+                "Existing transfer"
+        );
+
+        when(currentUserService.isCurrentUserAdmin()).thenReturn(false);
+        when(currentUserService.getCurrentCustomerId())
+                .thenReturn(destinationCustomer.getId());
+        when(bankTransactionRepository.findByIdempotencyKey("KEY-007"))
+                .thenReturn(Optional.of(existingTransaction));
+
+        assertThrows(
+                org.springframework.security.access.AccessDeniedException.class,
+                () -> transactionService.transfer(request, "KEY-007")
+        );
+
+        verify(accountRepository, never())
+                .findByAccountNumberForUpdate(anyString());
+        verify(bankTransactionRepository, never())
+                .saveAndFlush(any(BankTransaction.class));
         verify(ledgerEntryRepository, never()).saveAll(anyList());
     }
 
